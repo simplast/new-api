@@ -422,7 +422,13 @@ func TestNormalizeCacheCreationSplit(t *testing.T) {
 	assert.Equal(t, 8, cache5m)
 	assert.Equal(t, 2, cache1h)
 
+	// A split larger than the total keeps the 1h tier and fits 5m under the total.
 	cache5m, cache1h = NormalizeCacheCreationSplit(3, 5, 1)
+	assert.Equal(t, 2, cache5m)
+	assert.Equal(t, 1, cache1h)
+
+	// Without an aggregate total the reported split passes through.
+	cache5m, cache1h = NormalizeCacheCreationSplit(0, 5, 1)
 	assert.Equal(t, 5, cache5m)
 	assert.Equal(t, 1, cache1h)
 }

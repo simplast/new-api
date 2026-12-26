@@ -441,14 +441,14 @@ func BuildMessageDeltaPatchUsage(claudeResponse *dto.ClaudeResponse, claudeInfo 
 	if usage.CacheCreationInputTokens == 0 && claudeInfo.Usage.PromptTokensDetails.CachedCreationTokens > 0 {
 		usage.CacheCreationInputTokens = claudeInfo.Usage.PromptTokensDetails.CachedCreationTokens
 	}
-	cacheCreation5m := 0
-	cacheCreation1h := 0
-	if usage.CacheCreation != nil {
+	cacheCreation5m := claudeInfo.Usage.ClaudeCacheCreation5mTokens
+	cacheCreation1h := claudeInfo.Usage.ClaudeCacheCreation1hTokens
+	if cacheCreation5m+cacheCreation1h == 0 {
+		if usage.CacheCreation == nil {
+			return usage
+		}
 		cacheCreation5m = usage.CacheCreation.Ephemeral5mInputTokens
 		cacheCreation1h = usage.CacheCreation.Ephemeral1hInputTokens
-	} else {
-		cacheCreation5m = claudeInfo.Usage.ClaudeCacheCreation5mTokens
-		cacheCreation1h = claudeInfo.Usage.ClaudeCacheCreation1hTokens
 	}
 	cacheCreation5m, cacheCreation1h = sharedclaude.NormalizeCacheCreationSplit(
 		usage.CacheCreationInputTokens,
@@ -611,10 +611,21 @@ func FormatClaudeResponseInfo(claudeResponse *dto.ClaudeResponse, oaiResponse *d
 			if claudeResponse.Usage.CacheCreationInputTokens > 0 {
 				claudeInfo.Usage.PromptTokensDetails.CachedCreationTokens = claudeResponse.Usage.CacheCreationInputTokens
 			}
-			if cacheCreation5m := claudeResponse.Usage.GetCacheCreation5mTokens(); cacheCreation5m > 0 {
+			if claudeResponse.Usage.CacheCreation != nil {
+				// The split is cumulative over the turn: once a split has been
+				// reported, keep its 1h tier and let 5m take the rest of the
+				// (possibly grown) total. A turn without one adopts the delta's.
+				cacheCreation5m := claudeResponse.Usage.GetCacheCreation5mTokens()
+				cacheCreation1h := claudeResponse.Usage.GetCacheCreation1hTokens()
+				if prev5m, prev1h := claudeInfo.Usage.ClaudeCacheCreation5mTokens, claudeInfo.Usage.ClaudeCacheCreation1hTokens; prev5m+prev1h > 0 {
+					cacheCreation1h = prev1h
+				}
+				cacheCreation5m, cacheCreation1h = sharedclaude.NormalizeCacheCreationSplit(
+					claudeInfo.Usage.PromptTokensDetails.CachedCreationTokens,
+					cacheCreation5m,
+					cacheCreation1h,
+				)
 				claudeInfo.Usage.ClaudeCacheCreation5mTokens = cacheCreation5m
-			}
-			if cacheCreation1h := claudeResponse.Usage.GetCacheCreation1hTokens(); cacheCreation1h > 0 {
 				claudeInfo.Usage.ClaudeCacheCreation1hTokens = cacheCreation1h
 			}
 			if claudeResponse.Usage.OutputTokens > 0 {

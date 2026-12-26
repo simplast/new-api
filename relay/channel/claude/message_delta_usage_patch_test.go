@@ -109,7 +109,7 @@ func TestBuildMessageDeltaPatchUsage(t *testing.T) {
 		require.EqualValues(t, 6, usage.CacheCreationInputTokens)
 	})
 
-	t.Run("default aggregate cache creation to 5m when split missing", func(t *testing.T) {
+	t.Run("omit cache creation when no frame reports a split", func(t *testing.T) {
 		claudeResponse := &dto.ClaudeResponse{Usage: &dto.ClaudeUsage{
 			OutputTokens:             53,
 			CacheCreationInputTokens: 50,
@@ -122,8 +122,93 @@ func TestBuildMessageDeltaPatchUsage(t *testing.T) {
 
 		usage := buildMessageDeltaPatchUsage(claudeResponse, claudeInfo)
 		require.NotNil(t, usage)
-		require.NotNil(t, usage.CacheCreation)
-		require.EqualValues(t, 50, usage.CacheCreation.Ephemeral5mInputTokens)
-		require.EqualValues(t, 0, usage.CacheCreation.Ephemeral1hInputTokens)
+		require.Nil(t, usage.CacheCreation)
 	})
+}
+
+// message_start without a cache_creation split leaves the tier unknown, so the
+// message_delta patch must not invent an all-5m one.
+func TestMessageDeltaPatchOmitsSynthesizedCacheCreationSplit(t *testing.T) {
+	info := &ClaudeResponseInfo{Usage: &dto.Usage{}}
+	FormatClaudeResponseInfo(&dto.ClaudeResponse{
+		Type: "message_start",
+		Message: &dto.ClaudeMediaMessage{Id: "msg_1", Model: "claude-sonnet-5", Usage: &dto.ClaudeUsage{
+			InputTokens:              12,
+			CacheCreationInputTokens: 17383,
+			OutputTokens:             1,
+		}},
+	}, nil, info)
+	delta := &dto.ClaudeResponse{Type: "message_delta", Usage: &dto.ClaudeUsage{
+		InputTokens:              12,
+		CacheCreationInputTokens: 17383,
+		OutputTokens:             5,
+	}}
+	FormatClaudeResponseInfo(delta, nil, info)
+
+	patched := buildMessageDeltaPatchUsage(delta, info)
+	require.NotNil(t, patched)
+	require.EqualValues(t, 17383, patched.CacheCreationInputTokens)
+	require.Nil(t, patched.CacheCreation)
+}
+
+// message_delta reports a cumulative split; the 1h tier from message_start must
+// survive and 5m has to take the rest of the total, never more than it.
+func TestMessageDeltaCacheCreationSplitNotDoubleCounted(t *testing.T) {
+	info := &ClaudeResponseInfo{Usage: &dto.Usage{}}
+	FormatClaudeResponseInfo(&dto.ClaudeResponse{
+		Type: "message_start",
+		Message: &dto.ClaudeMediaMessage{Id: "msg_1", Model: "claude-sonnet-5", Usage: &dto.ClaudeUsage{
+			InputTokens:              12,
+			CacheCreationInputTokens: 17383,
+			OutputTokens:             1,
+			CacheCreation: &dto.ClaudeCacheCreationUsage{
+				Ephemeral5mInputTokens: 8691,
+				Ephemeral1hInputTokens: 8692,
+			},
+		}},
+	}, nil, info)
+	delta := &dto.ClaudeResponse{Type: "message_delta", Usage: &dto.ClaudeUsage{
+		InputTokens:              12,
+		CacheCreationInputTokens: 17383,
+		OutputTokens:             5,
+		CacheCreation: &dto.ClaudeCacheCreationUsage{
+			Ephemeral5mInputTokens: 17383,
+		},
+	}}
+	FormatClaudeResponseInfo(delta, nil, info)
+
+	u := info.Usage
+	require.Equal(t, 8691, u.ClaudeCacheCreation5mTokens)
+	require.Equal(t, 8692, u.ClaudeCacheCreation1hTokens)
+	require.LessOrEqual(t, u.ClaudeCacheCreation5mTokens+u.ClaudeCacheCreation1hTokens, u.PromptTokensDetails.CachedCreationTokens)
+
+	patched := buildMessageDeltaPatchUsage(delta, info)
+	require.NotNil(t, patched.CacheCreation)
+	require.EqualValues(t, 8691, patched.CacheCreation.Ephemeral5mInputTokens)
+	require.EqualValues(t, 8692, patched.CacheCreation.Ephemeral1hInputTokens)
+}
+
+// Cache creation that grows during the turn (server-tool writes) lands on 5m,
+// while the 1h tier keeps the first frame's count.
+func TestMessageDeltaCacheCreationGrowthGoesTo5m(t *testing.T) {
+	info := &ClaudeResponseInfo{Usage: &dto.Usage{}}
+	FormatClaudeResponseInfo(&dto.ClaudeResponse{
+		Type: "message_start",
+		Message: &dto.ClaudeMediaMessage{Id: "msg_1", Model: "claude-sonnet-5", Usage: &dto.ClaudeUsage{
+			InputTokens:              12,
+			CacheCreationInputTokens: 1000,
+			CacheCreation:            &dto.ClaudeCacheCreationUsage{Ephemeral5mInputTokens: 400, Ephemeral1hInputTokens: 600},
+		}},
+	}, nil, info)
+	FormatClaudeResponseInfo(&dto.ClaudeResponse{
+		Type: "message_delta",
+		Usage: &dto.ClaudeUsage{
+			InputTokens:              12,
+			CacheCreationInputTokens: 1500,
+			CacheCreation:            &dto.ClaudeCacheCreationUsage{Ephemeral5mInputTokens: 1500},
+		},
+	}, nil, info)
+
+	require.Equal(t, 900, info.Usage.ClaudeCacheCreation5mTokens)
+	require.Equal(t, 600, info.Usage.ClaudeCacheCreation1hTokens)
 }

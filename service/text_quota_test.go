@@ -2174,3 +2174,44 @@ func TestPostTextConsumeQuotaLogsMissingUsageAsStructuredContent(t *testing.T) {
 		map[string]any{"key": "Upstream returned no usage, so nothing was charged (possibly an upstream timeout)"},
 	}, other["content_parts"])
 }
+
+// 缓存写入分档之和超过总量时（上游 message_delta 只报 5m 却沿用首帧 1h），
+// 计费按 1h 保留、5m 取剩余总量，不能两档相加多扣。
+func TestCalculateTextQuotaSummaryClampsOverTotalCacheCreationSplit(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(w)
+
+	relayInfo := &relaycommon.RelayInfo{
+		RelayFormat:     types.RelayFormatClaude,
+		OriginModelName: "claude-sonnet-5",
+		PriceData: hosttypes.PriceData{
+			ModelRatio:           1,
+			CompletionRatio:      1,
+			CacheRatio:           0.1,
+			CacheCreationRatio:   1,
+			CacheCreation5mRatio: 1,
+			CacheCreation1hRatio: 2,
+			GroupRatioInfo:       hosttypes.GroupRatioInfo{GroupRatio: 1},
+		},
+		StartTime: time.Now(),
+	}
+	usage := &dto.Usage{
+		PromptTokens:                12,
+		CompletionTokens:            5,
+		UsageSemantic:               "anthropic",
+		ClaudeCacheCreation5mTokens: 17383,
+		ClaudeCacheCreation1hTokens: 8692,
+		PromptTokensDetails: dto.InputTokenDetails{
+			CachedCreationTokens: 17383,
+		},
+	}
+
+	summary := calculateTextQuotaSummary(ctx, relayInfo, usage)
+
+	require.Equal(t, 17383, summary.CacheCreationTokens)
+	require.Equal(t, 8691, summary.CacheCreationTokens5m)
+	require.Equal(t, 8692, summary.CacheCreationTokens1h)
+	// 12 + 8691*1 + 8692*2 + 5 = 26092
+	require.Equal(t, 26092, summary.Quota)
+}

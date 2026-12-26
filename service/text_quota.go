@@ -260,6 +260,13 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 	summary.CacheCreationTokens = usage.PromptTokensDetails.CacheCreationTokensTotal()
 	summary.CacheCreationTokens5m = usage.ClaudeCacheCreation5mTokens
 	summary.CacheCreationTokens1h = usage.ClaudeCacheCreation1hTokens
+	if summary.CacheCreationTokens5m+summary.CacheCreationTokens1h > summary.CacheCreationTokens {
+		summary.CacheCreationTokens5m, summary.CacheCreationTokens1h = NormalizeCacheCreationSplit(
+			summary.CacheCreationTokens,
+			summary.CacheCreationTokens5m,
+			summary.CacheCreationTokens1h,
+		)
+	}
 	summary.ImageTokens = usage.PromptTokensDetails.ImageTokens
 	summary.AudioTokens = usage.PromptTokensDetails.AudioTokens
 	legacyClaudeDerived := isLegacyClaudeDerivedOpenAIUsage(relayInfo, usage)
